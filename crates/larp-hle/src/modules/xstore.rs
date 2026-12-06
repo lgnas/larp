@@ -141,18 +141,36 @@ extern "system" fn license_for_package_async(
     let ours = text(package).is_some_and(|p| p == xpackage::identifier());
     license_for(ours, block)
 }
-/// The user owns no durables: their licences are not valid.
+/// `LARP_OWNED=<store id>[,<store id>...]`: the durable add-ons the user
+/// owns on their own account, whose licences are then valid. Unset or
+/// empty: none.
+fn owned_durables() -> &'static [String] {
+    static OWNED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    OWNED.get_or_init(|| {
+        let owned: Vec<String> = std::env::var("LARP_OWNED")
+            .unwrap_or_default()
+            .split(',')
+            .map(|id| id.trim().to_ascii_uppercase())
+            .filter(|id| !id.is_empty())
+            .collect();
+        if !owned.is_empty() {
+            tracing::info!(owned = owned.join(","), "store: LARP_OWNED, durables owned");
+        }
+        owned
+    })
+}
+/// The user owns the durables `LARP_OWNED` names and no others: only their
+/// licences are valid.
 extern "system" fn license_for_durables_async(
     _: This,
     _: Handle,
     store_id: *const c_char,
     block: *mut AsyncBlock,
 ) -> HRESULT {
-    tracing::debug!(
-        store_id = text(store_id).unwrap_or_default(),
-        "store: durable not owned"
-    );
-    license_for(false, block)
+    let id = text(store_id).unwrap_or_default();
+    let owned = owned_durables().iter().any(|o| o.eq_ignore_ascii_case(id.trim()));
+    tracing::info!(store_id = id.as_str(), owned, "store: durable licence asked for");
+    license_for(owned, block)
 }
 extern "system" fn license_result(_: This, block: *mut AsyncBlock, out: *mut Handle) -> HRESULT {
     xasync::result(block, (&raw const LICENSE_CALL).cast(), out)
