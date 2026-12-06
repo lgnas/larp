@@ -241,6 +241,8 @@ pub fn run(
         crate::hud_virtual::configure_live(image.base(), image.base() + mode.reset_request, output);
     }
     crate::hooks::view_pool_free(&hash, image.base());
+    // The title's range allocator: its slot ensure under its own lock, and no -1 as a free node.
+    crate::range_allocator::apply(&hash, image.base());
     crate::hooks::stream_band_choice(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());
