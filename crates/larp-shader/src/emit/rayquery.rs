@@ -32,6 +32,12 @@ use super::super::sites::{self, Kind, Meaning, RTAS_VIEWS, SLOT_RT_COUNTS, SLOT_
 use super::{Attr, Bin, Cast, Inst, Lower, Reg, Term, V, Why, pred};
 use crate::native::RootType;
 
+/// `RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES` (`0x200`): all BLASes built by
+/// `larp-gpu::rt` contain triangle geometry only (no procedural AABBs), so
+/// setting this static flag lets the GPU driver/RT cores take the hardware
+/// triangle-only traversal fast path.
+const RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES: u32 = 0x200;
+
 /// What [`Lower::ray_query`] gives.
 struct Traced {
     /// Whether it hit (false in lanes it does not run).
@@ -61,9 +67,16 @@ pub(super) struct OpenQuery {
     ray: [V; 8],
 }
 
+thread_local! {
+    #[cfg(test)]
+    pub(in crate::emit) static SYNTHETIC_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl<'a> Lower<'a> {
     /// A synthetic instruction of [`sites`].
     pub(super) fn synthetic(&mut self, inst: &Inst, b: usize, i: usize, s: Synthetic) -> Result<(), Why> {
+        #[cfg(test)]
+        SYNTHETIC_HITS.set(SYNTHETIC_HITS.get() + 1);
         let site = sites::site(s.site).ok_or("a ray-query site not in the table")?;
         match s.kind {
             Kind::Init => {
@@ -121,7 +134,7 @@ impl<'a> Lower<'a> {
         let (trace, walk, done, join) =
             (self.s.m.new_block(), self.s.m.new_block(), self.s.m.new_block(), self.s.m.new_block());
         self.s.m.terminate(c, Term::CondBr(valid, trace, join));
-        let flags = self.s.m.i32(site.flags);
+        let flags = self.s.m.i32(site.flags | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES);
         let rq = self.s.op(trace, "allocateRayQuery", Attr::NoUnwind, i32t, 178, &[flags]);
         let mask = self.s.m.i32(site.mask);
         let mut args = vec![rq, handle, flags, mask];
@@ -227,7 +240,7 @@ impl<'a> Lower<'a> {
         let Ray { handle, tmax, origin, direction, tmin, ray } = self.site_ray(inst, s, site)?;
         let (i32t, void) = (self.s.t.i32, self.s.t.void);
         let c = self.cur;
-        let flags = self.s.m.i32(site.flags);
+        let flags = self.s.m.i32(site.flags | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES);
         let rq = self.s.op(c, "allocateRayQuery", Attr::NoUnwind, i32t, 178, &[flags]);
         let valid = self.ray_valid(tmin, tmax, origin, direction);
         let traced = match guard {
