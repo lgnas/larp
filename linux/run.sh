@@ -240,6 +240,21 @@ case "$GPU_VENDOR" in
     ;;
   amd)
     export AMD_VULKAN_ICD="${AMD_VULKAN_ICD:-RADV}"
+    # The glass prepass is left out for AMD's Windows compiler (amdxc64), which
+    # RADV is not: keep it.
+    export LARP_AMD_GLASS_PREPASS="${LARP_AMD_GLASS_PREPASS:-1}"
+    # FSR 4 in place of FSR 3.1, when this Proton can (larp_proton_has_fsr4).
+    if larp_proton_has_fsr4 "$PROTON_DIR"; then
+      export PROTON_FSR4_UPGRADE="${PROTON_FSR4_UPGRADE:-1}"
+    fi
+    if [[ -z "${LARP_FSR_PATH:-}" && -f "$LARP_LINUX_FSR_DIR/amd_fidelityfx_loader_dx12.dll" ]]; then
+      LARP_FSR_PATH="$(larp_to_wine_path "$LARP_LINUX_FSR_DIR")"
+      export LARP_FSR_PATH
+    elif [[ -z "${LARP_FSR_PATH:-}" && -f "$REPO_ROOT/bin/fsr/amd_fidelityfx_loader_dx12.dll" ]]; then
+      # Release package: the DLLs it ships.
+      LARP_FSR_PATH="$(larp_to_wine_path "$REPO_ROOT/bin/fsr")"
+      export LARP_FSR_PATH
+    fi
     if [[ "${LARP_RADV_TRANSFER_QUEUE:-0}" == "1" ]]; then
       case ",${RADV_EXPERIMENTAL:-}," in
         *,transfer_queue,*) ;;
@@ -294,8 +309,8 @@ LARP_FRAME_GENERATION:        ${LARP_FRAME_GENERATION:-}
 LARP_FRAME_GENERATOR:         ${LARP_FRAME_GENERATOR:-}
 LARP_REFLEX:                  ${LARP_REFLEX:-}
 LARP_DISPLAY_MODE:            ${LARP_DISPLAY_MODE:-}
-LARP_PRELOAD_THREADS:         $LARP_PRELOAD_THREADS
-LARP_DSTORAGE_WORKERS:        $LARP_DSTORAGE_WORKERS
+LARP_PRELOAD_THREADS:         ${LARP_PRELOAD_THREADS:-}
+LARP_DSTORAGE_WORKERS:        ${LARP_DSTORAGE_WORKERS:-}
 LARP_EXE_WIN:                 $LARP_EXE_WIN
 GAME_EXE_WIN:                 $GAME_EXE_WIN
 LOG_WIN:                      $LOG_WIN
@@ -329,6 +344,7 @@ EOF
 
 TAIL_PID=""
 cleanup() {
+  larp_inhibit_idle_stop
   if [[ -n "$TAIL_PID" ]]; then
     kill "$TAIL_PID" 2>/dev/null || true
     wait "$TAIL_PID" 2>/dev/null || true
@@ -342,6 +358,23 @@ if [[ "$NO_TAIL" -eq 0 ]]; then
   TAIL_PID=$!
 fi
 
+if [[ "$DRY_RUN" -eq 0 ]]; then
+  larp_inhibit_idle_start || true
+fi
+
+# AMD's FidelityFX frame generation reads the Windows build and does not start on a Windows 10
+# build, which is what a Proton prefix reports ("the context could not be made (FidelityFX 6)").
+# Report Windows 11 to larp.exe only (Wine's per-program setting), once per prefix.
+# LARP_WIN11=0 leaves the prefix as it is.
+if [[ "$DRY_RUN" -eq 0 && "$GPU_VENDOR" == "amd" && -n "${LARP_FSR_PATH:-}" && "${LARP_WIN11:-1}" != "0" ]]     && ! larp_has_win11_appdefault "$WINEPREFIX/pfx/user.reg"; then
+  printf 'Reporting Windows 11 to larp.exe for FSR frame generation (LARP_WIN11=0 skips this)...
+'
+  if ! umu-run reg add 'HKCU\Software\Wine\AppDefaults\larp.exe' /v Version /t REG_SZ /d win11 /f >/dev/null 2>&1; then
+    printf 'warning: could not set Windows 11 for larp.exe: FSR frame generation may not start.
+' >&2
+  fi
+fi
+
 set +e
 umu-run cmd /c "$BATCH_WIN"
 UMU_RC=$?
@@ -349,6 +382,10 @@ set -e
 
 sleep 0.2
 LARP_RC="$(sed -n 's/^\[larp exited with code \([0-9-]*\)\].*/\1/p' "$LARP_LINUX_LOG" | tail -n 1 | tr -d '\r')"
+
+# A run that ended before its first frame (#4000): say what is known and which
+# Proton to try, whatever the exit status was.
+larp_no_first_frame_hint "$LARP_LINUX_LOG" "$PROTON_DIR"
 
 if [[ "$UMU_RC" -ne 0 ]]; then
   exit "$UMU_RC"
